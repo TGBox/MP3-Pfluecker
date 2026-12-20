@@ -10,6 +10,7 @@ ersten Start selbst herunterlädt und aktuell hält:
   - deno     (wird von yt-dlp seit Ende 2025 für YouTube benötigt)
 """
 
+import csv
 import json
 import os
 import queue
@@ -24,13 +25,14 @@ import zipfile
 from pathlib import Path
 
 import tkinter as tk
-from tkinter import ttk
+from tkinter import ttk, simpledialog
 
 APP_NAME = "MP3-Pflücker"
 IS_WINDOWS = sys.platform == "win32"
 
 # Hier landen die fertigen MP3s: Musik\MP3-Pflücker
 MUSIC_DIR = Path.home() / "Music" / APP_NAME
+LOG_FILE = MUSIC_DIR / "Download-Protokoll.csv"
 
 # Hier liegen die Hilfsprogramme (nur Windows; sonst werden sie im PATH gesucht)
 if IS_WINDOWS:
@@ -63,7 +65,6 @@ FONT_BIG = (FONT[0], 20, "bold")
 FONT_SMALL = (FONT[0], 12)
 
 URL_RE = re.compile(r"^(https?://)?(www\.|m\.|music\.)?(youtube\.com|youtu\.be)/", re.I)
-PROGRESS_RE = re.compile(r"\[download\]\s+([\d.]+)%")
 
 
 # --------------------------------------------------------------------------
@@ -172,10 +173,29 @@ def run_tool(args: list, timeout=None) -> str:
 # Suchen und Herunterladen
 # --------------------------------------------------------------------------
 
-def search(query: str, count: int = 8) -> list:
+def _flat_list(target: str, timeout: int = 60) -> dict:
     out = run_tool(["yt-dlp", "--flat-playlist", "--dump-single-json", "--no-warnings",
-                    f"ytsearch{count}:{query}"], timeout=60)
-    data = json.loads(out[out.index("{"):])
+                    target], timeout=timeout)
+    return json.loads(out[out.index("{"):])
+
+
+PAGE_SIZE = 8       # so viele Treffer pro "Seite"
+MAX_RESULTS = 120   # irgendwann ist Schluss mit Nachladen
+
+
+def search(query: str, start: int = 0, count: int = PAGE_SIZE) -> list:
+    """Treffer Nr. start … start+count-1 einer YouTube-Suche."""
+    # yt-dlp liefert immer die ersten N Treffer; die bekannten schneiden wir ab.
+    return _entries(_flat_list(f"ytsearch{start + count}:{query}"))[start:]
+
+
+def load_playlist(url: str) -> tuple:
+    """Liest eine Playlist ein. Gibt (Name der Playlist, Liste der Songs) zurück."""
+    data = _flat_list(url, timeout=300)
+    return data.get("title") or "Playlist", _entries(data)
+
+
+def _entries(data: dict) -> list:
     results = []
     for e in data.get("entries") or []:
         vid = e.get("id")
@@ -197,8 +217,40 @@ def format_duration(seconds) -> str:
     return f"{seconds // 60}:{seconds % 60:02d}"
 
 
-def download_mp3(url: str, report_progress, report_status) -> str:
-    """Lädt einen Song als MP3. Gibt den Dateinamen zurück."""
+LOG_FIELDS = ["Datum", "Titel", "Kanal", "Link", "Datei"]
+
+
+def video_id(url: str) -> str:
+    m = re.search(r"(?:v=|youtu\.be/|shorts/)([\w-]{11})", url)
+    return m.group(1) if m else url
+
+
+def read_log() -> list:
+    """Alle bisherigen Downloads aus dem Protokoll (Liste von Dicts)."""
+    try:
+        with open(LOG_FILE, newline="", encoding="utf-8-sig") as f:
+            return list(csv.DictReader(f, delimiter=";"))
+    except OSError:
+        return []
+
+
+def downloaded_ids() -> set:
+    return {video_id(row.get("Link", "")) for row in read_log()}
+
+
+def append_log(title: str, channel: str, url: str, filename: str) -> None:
+    """Hängt einen Download an das Protokoll an (CSV, öffnet sich direkt in Excel)."""
+    MUSIC_DIR.mkdir(parents=True, exist_ok=True)
+    new_file = not LOG_FILE.exists()
+    with open(LOG_FILE, "a", newline="", encoding="utf-8-sig" if new_file else "utf-8") as f:
+        w = csv.writer(f, delimiter=";")
+        if new_file:
+            w.writerow(LOG_FIELDS)
+        w.writerow([time.strftime("%d.%m.%Y %H:%M"), title, channel, url, filename])
+
+
+def download_mp3(url: str, report_progress, report_status) -> dict:
+    """Lädt einen Song als MP3. Gibt Titel, Kanal und Dateinamen zurück."""
     MUSIC_DIR.mkdir(parents=True, exist_ok=True)
     args = [
         tool_path("yt-dlp"), url,
@@ -208,28 +260,43 @@ def download_mp3(url: str, report_progress, report_status) -> str:
         "--ffmpeg-location", str(Path(tool_path("ffmpeg")).parent),
         "--windows-filenames", "--no-overwrites",
         "--newline", "--no-colors",
+        # --print schaltet yt-dlp leise; --progress holt den Fortschritt zurück
+        "--progress",
+        "--progress-template",
+        "download:@@PROG@@%(progress.downloaded_bytes)s@@"
+        "%(progress.total_bytes,progress.total_bytes_estimate)s",
+        "--progress-template", "postprocess:@@PP@@%(progress.postprocessor)s",
         "-P", str(MUSIC_DIR),
         "-o", "%(title)s.%(ext)s",
-        "--print", "after_move:filepath",
+        "--print", "after_move:@@INFO@@%(title)s@@%(channel,uploader|)s@@%(filepath)s",
     ]
     proc = subprocess.Popen(args, **popen_kwargs())
     last_lines = []
-    filepath = ""
+    info = {"title": "", "channel": "", "file": ""}
+    converting = False
     for line in proc.stdout:
         line = line.rstrip()
         last_lines = (last_lines + [line])[-30:]
-        m = PROGRESS_RE.search(line)
-        if m:
-            report_progress(float(m.group(1)))
-        elif "[ExtractAudio]" in line:
-            report_status("Wandle in MP3 um …")
-            report_progress(100)
-        elif line and not line.startswith("[") and line.lower().endswith(".mp3"):
-            filepath = line
+        if line.startswith("@@PROG@@"):
+            try:
+                done, total = line.split("@@")[2:4]
+                report_progress(min(100.0, float(done) * 100 / float(total)))
+            except (ValueError, ZeroDivisionError):
+                pass
+        elif line.startswith("@@PP@@"):
+            if "ExtractAudio" in line and not converting:
+                converting = True
+                report_status("Wandle in MP3 um …")
+                report_progress(100)
+        elif line.startswith("@@INFO@@"):
+            parts = line.split("@@")
+            if len(parts) >= 5:
+                info = {"title": parts[2], "channel": parts[3],
+                        "file": Path("@@".join(parts[4:])).name}
     proc.wait()
     if proc.returncode != 0:
         raise RuntimeError("\n".join(last_lines))
-    return Path(filepath).name if filepath else ""
+    return info
 
 
 def explain_error(text: str) -> str:
@@ -254,6 +321,10 @@ class App:
         self.events = queue.Queue()
         self.results = []
         self.busy = False
+        self.checked = set()  # Indizes der angehakten Treffer
+        self.query = ""          # aktuelle Suche (für das Nachladen)
+        self.more_available = False
+        self.loading_more = False
 
         root.title(APP_NAME)
         root.geometry("820x680")
@@ -266,6 +337,18 @@ class App:
         style.configure("Treeview", font=FONT, rowheight=38)
         style.configure("Treeview.Heading", font=FONT_SMALL)
         style.configure("Horizontal.TProgressbar", thickness=22)
+
+        menubar = tk.Menu(root)
+        filemenu = tk.Menu(menubar, tearoff=False)
+        filemenu.add_command(label="Playlist herunterladen …", command=self.on_playlist)
+        filemenu.add_separator()
+        filemenu.add_command(label="Download-Protokoll öffnen", command=self.open_log)
+        filemenu.add_command(label="Musikordner öffnen", command=self.open_folder)
+        filemenu.add_separator()
+        filemenu.add_command(label="Beenden", command=root.destroy)
+        menubar.add_cascade(label="Datei", menu=filemenu)
+        root.config(menu=menubar)
+        self.menu = filemenu
 
         pad = {"padx": 20}
         tk.Label(root, text="🎵 " + APP_NAME, font=FONT_BIG).pack(anchor="w", pady=(18, 4), **pad)
@@ -280,29 +363,38 @@ class App:
         self.search_btn = ttk.Button(row, text="🔍 Suchen", command=self.on_search)
         self.search_btn.pack(side="left", padx=(10, 0))
 
-        tk.Label(root, text="Treffer (den richtigen Song anklicken):", font=FONT_SMALL,
-                 fg="#555").pack(anchor="w", pady=(6, 0), **pad)
+        tk.Label(root, text="Treffer (gewünschte Songs anklicken, auch mehrere):",
+                 font=FONT_SMALL, fg="#555").pack(anchor="w", pady=(6, 0), **pad)
         frame = tk.Frame(root)
         frame.pack(fill="both", expand=True, pady=4, **pad)
-        self.tree = ttk.Treeview(frame, columns=("title", "duration"), show="headings", height=5,
-                                 selectmode="browse")
+        self.tree = ttk.Treeview(frame, columns=("check", "title", "duration"), show="headings",
+                                 height=5, selectmode="none")
+        self.tree.heading("check", text="")
         self.tree.heading("title", text="Titel")
         self.tree.heading("duration", text="Länge")
+        self.tree.column("check", anchor="center", width=50, stretch=False)
         self.tree.column("title", anchor="w", stretch=True)
+        self.tree.tag_configure("checked", background="#dbeafe")
+        self.tree.tag_configure("done", foreground="#888")
         self.tree.column("duration", anchor="e", width=90, stretch=False)
         self.tree.pack(side="left", fill="both", expand=True)
         sb = ttk.Scrollbar(frame, orient="vertical", command=self.tree.yview)
         sb.pack(side="right", fill="y")
-        self.tree.configure(yscrollcommand=sb.set)
-        self.tree.bind("<Double-1>", lambda e: self.on_download())
-        self.tree.bind("<<TreeviewSelect>>", lambda e: self.update_buttons())
+        def on_yscroll(first, last):
+            sb.set(first, last)
+            # Ganz unten angekommen (oder passt alles ins Fenster)? Weitere Treffer holen.
+            if float(last) >= 0.999:
+                self.root.after_idle(self.load_more)
+        self.tree.configure(yscrollcommand=on_yscroll)
+        self.tree.bind("<Button-1>", self.on_tree_click)
 
         btns = tk.Frame(root)
         btns.pack(fill="x", pady=8, **pad)
         self.dl_btn = ttk.Button(btns, text="⬇  Als MP3 speichern", style="Big.TButton",
                                  command=self.on_download)
         self.dl_btn.pack(side="left")
-        ttk.Button(btns, text="📂 Meine Musik öffnen", command=self.open_folder).pack(side="right")
+        ttk.Button(btns, text="📂 Meine Musik", command=self.open_folder).pack(side="right")
+        ttk.Button(btns, text="📝 Protokoll", command=self.open_log).pack(side="right", padx=(0, 10))
 
         self.progress = ttk.Progressbar(root, mode="determinate", maximum=100)
         self.progress.pack(fill="x", pady=(6, 4), **pad)
@@ -342,6 +434,17 @@ class App:
                     self.progress["value"] = value
                 elif kind == "results":
                     self.show_results(value)
+                elif kind == "more_results":
+                    self.append_results(*value)
+                elif kind == "playlist":
+                    self.show_results(value, check_all=True)
+                elif kind == "mark_done":
+                    self.mark_done(value)
+                elif kind == "partial":
+                    count, failed = value
+                    self.status.configure(
+                        text=f"{count} Song(s) gespeichert. Nicht geklappt: " + ", ".join(failed)
+                        + ". Bitte dafür einen anderen Treffer wählen.", fg="#b45309")
                 elif kind == "success":
                     self.status.configure(text=value, fg="#1a7f37")
                 elif kind == "error":
@@ -352,6 +455,8 @@ class App:
                 elif kind == "done":
                     self.busy = False
                     self.update_buttons()
+                    if self.tree.yview()[1] >= 0.999:
+                        self.load_more()
         except queue.Empty:
             pass
         self.root.after(100, self.poll_events)
@@ -384,6 +489,7 @@ class App:
             return
         self.tree.delete(*self.tree.get_children())
         self.results = []
+        self.query, self.more_available = "", False
         if URL_RE.match(text):
             # Direkter Link: gleich herunterladen
             self.run_in_background(self.do_download, text if text.startswith("http") else "https://" + text, "")
@@ -393,38 +499,187 @@ class App:
 
     def do_search(self, text):
         results = search(text)
+        self.query = text
+        self.more_available = len(results) >= PAGE_SIZE
         self.events.put(("results", results))
         if results:
-            self.set_status("Bitte den richtigen Song anklicken und auf „Als MP3 speichern“ drücken.")
+            self.set_status("Gewünschte Songs anklicken (Häkchen) und auf „Als MP3 speichern“ drücken.")
         else:
             self.set_status("Nichts gefunden. Bitte anders schreiben und erneut suchen.")
 
-    def show_results(self, results):
-        self.results = results
-        for i, r in enumerate(results):
-            title = r["title"] + (f"   ·  {r['channel']}" if r["channel"] else "")
-            self.tree.insert("", "end", iid=str(i), values=(title, format_duration(r["duration"])))
-        if results:
-            self.tree.selection_set("0")
-            self.tree.focus("0")
+    def load_more(self):
+        if self.busy or self.loading_more or not self.more_available or not self.query:
+            return
+        if len(self.results) >= MAX_RESULTS:
+            self.more_available = False
+            return
+        self.loading_more = True
+        self.tree.insert("", "end", iid="loading", tags=("done",),
+                         values=("", "Lade weitere Treffer …", ""))
+        query, start = self.query, len(self.results)
+
+        def worker():
+            try:
+                more = search(query, start)
+            except Exception:
+                more = []
+            self.events.put(("more_results", (query, start, more)))
+        threading.Thread(target=worker, daemon=True).start()
+
+    def append_results(self, query, start, more):
+        self.loading_more = False
+        if self.tree.exists("loading"):
+            self.tree.delete("loading")
+        if query != self.query or start != len(self.results):
+            return  # inzwischen wurde neu gesucht
+        known = {r["url"] for r in self.results}
+        more = [r for r in more if r["url"] not in known]
+        self.more_available = len(more) > 0
+        self.add_rows(more)
         self.update_buttons()
+
+    def show_results(self, results, check_all=False):
+        self.tree.delete(*self.tree.get_children())
+        self.results = []
+        self.checked = set()
+        self.add_rows(results, check_all)
+        self.tree.yview_moveto(0)
+        self.update_buttons()
+
+    def add_rows(self, rows, check_all=False):
+        already = downloaded_ids()
+        offset = len(self.results)
+        self.results.extend(rows)
+        for i, r in enumerate(rows, offset):
+            title = r["title"] + (f"   ·  {r['channel']}" if r["channel"] else "")
+            done = video_id(r["url"]) in already
+            if done:
+                title = "✔ schon geladen:  " + title
+            check = check_all and not done
+            if check:
+                self.checked.add(i)
+            tags = ("done",) if done else ("checked",) if check else ()
+            self.tree.insert("", "end", iid=str(i), tags=tags,
+                             values=("☑" if check else "☐", title, format_duration(r["duration"])))
+
+    def on_playlist(self):
+        if self.busy:
+            return
+        url = simpledialog.askstring(
+            "Playlist herunterladen",
+            "Link zur YouTube-Playlist einfügen (Strg+V):", parent=self.root)
+        if not url or not url.strip():
+            return
+        url = url.strip()
+        if "list=" not in url:
+            self.status.configure(text="Das ist kein Playlist-Link (er muss „list=“ enthalten).",
+                                  fg="#b42318")
+            return
+        self.set_status("Lese die Playlist ein …")
+        self.run_in_background(self.do_load_playlist, url)
+
+    def do_load_playlist(self, url):
+        name, songs = load_playlist(url)
+        self.query, self.more_available = "", False
+        self.events.put(("playlist", songs))
+        new = len([s for s in songs if video_id(s["url"]) not in downloaded_ids()])
+        if not songs:
+            self.set_status("Die Playlist ist leer oder nicht öffentlich.")
+        elif new:
+            self.set_status(f"Playlist „{name}“: {len(songs)} Songs, {new} davon neu und angehakt. "
+                            "Jetzt auf „Als MP3 speichern“ klicken.")
+        else:
+            self.set_status(f"Playlist „{name}“: alle {len(songs)} Songs sind schon geladen.")
+
+    def on_tree_click(self, event):
+        """Ein Klick auf eine Zeile setzt oder entfernt das Häkchen."""
+        if self.busy:
+            return "break"
+        iid = self.tree.identify_row(event.y)
+        if not iid or not iid.isdigit():
+            return "break"
+        i = int(iid)
+        tags = [t for t in self.tree.item(iid, "tags") if t != "checked"]
+        if i in self.checked:
+            self.checked.discard(i)
+            self.tree.set(iid, "check", "☐")
+        else:
+            self.checked.add(i)
+            self.tree.set(iid, "check", "☑")
+            tags.append("checked")
+        self.tree.item(iid, tags=tags)
+        self.update_buttons()
+        return "break"
 
     def on_download(self):
         if self.busy:
             return
-        sel = self.tree.selection()
-        if not sel:
-            self.status.configure(text="Bitte zuerst einen Song in der Liste anklicken.", fg="#b42318")
+        if not self.checked:
+            self.status.configure(text="Bitte zuerst mindestens einen Song in der Liste anklicken.",
+                                  fg="#b42318")
             return
-        r = self.results[int(sel[0])]
-        self.run_in_background(self.do_download, r["url"], r["title"])
+        songs = [self.results[i] for i in sorted(self.checked)]
+        self.run_in_background(self.do_download_many, songs)
 
     def do_download(self, url, title):
-        self.set_progress(0)
-        self.set_status(f"Lade „{title}“ …" if title else "Lade Song …")
-        name = download_mp3(url, self.set_progress, self.set_status)
-        self.set_progress(100)
-        self.events.put(("success", f"✔ Fertig! „{name or title}“ liegt jetzt in „Meine Musik“."))
+        """Ein einzelner Song über einen direkten Link."""
+        self.do_download_many([{"url": url, "title": title, "channel": ""}])
+
+    def do_download_many(self, songs):
+        ok, failed, last_error = [], [], ""
+        total = len(songs)
+        for n, song in enumerate(songs, 1):
+            prefix = f"Song {n} von {total}: " if total > 1 else ""
+            title = song["title"]
+            def overall(p, n=n):
+                # Ein Balken für alles: fertige Songs + Anteil des aktuellen Songs
+                self.set_progress(((n - 1) + p / 100) * 100 / total)
+            overall(0)
+            self.set_status(prefix + (f"Lade „{title}“ …" if title else "Lade Song …"))
+            try:
+                info = download_mp3(song["url"], overall,
+                                    lambda text: self.set_status(prefix + text))
+            except Exception as exc:
+                failed.append(title or song["url"])
+                last_error = str(exc)
+                continue
+            append_log(info["title"] or title, info["channel"] or song.get("channel", ""),
+                       song["url"], info["file"])
+            ok.append(info["title"] or title)
+            self.events.put(("mark_done", song["url"]))
+        self.set_progress(100 if ok else 0)
+        if not failed:
+            if total == 1:
+                msg = f"✔ Fertig! „{ok[0]}“ liegt jetzt in „Meine Musik“."
+            else:
+                msg = f"✔ Fertig! Alle {total} Songs liegen jetzt in „Meine Musik“."
+            self.events.put(("success", msg))
+        elif ok:
+            self.events.put(("partial", (len(ok), failed)))
+        else:
+            raise RuntimeError(last_error)
+
+    def mark_done(self, url):
+        for i, r in enumerate(self.results):
+            if r["url"] == url and self.tree.exists(str(i)):
+                iid = str(i)
+                title = self.tree.set(iid, "title")
+                if not title.startswith("✔"):
+                    self.tree.set(iid, "title", "✔ schon geladen:  " + title)
+                self.tree.set(iid, "check", "☐")
+                self.tree.item(iid, tags=("done",))
+                self.checked.discard(i)
+
+    def open_log(self):
+        if not LOG_FILE.exists():
+            self.status.configure(text="Es wurde noch nichts heruntergeladen.", fg="black")
+            return
+        if IS_WINDOWS:
+            os.startfile(LOG_FILE)  # noqa: S606
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", str(LOG_FILE)])
+        else:
+            subprocess.Popen(["xdg-open", str(LOG_FILE)])
 
     def open_folder(self):
         MUSIC_DIR.mkdir(parents=True, exist_ok=True)
@@ -438,22 +693,52 @@ class App:
     def update_buttons(self):
         state = "disabled" if self.busy else "normal"
         self.search_btn.configure(state=state)
-        has_sel = bool(self.tree.selection())
-        self.dl_btn.configure(state="normal" if (has_sel and not self.busy) else "disabled")
+        self.menu.entryconfigure(0, state=state)
+        n = len(self.checked)
+        self.dl_btn.configure(state="normal" if (n and not self.busy) else "disabled",
+                              text=f"⬇  {n} Songs als MP3 speichern" if n > 1
+                              else "⬇  Als MP3 speichern")
         if self.busy:
             self.root.configure(cursor="watch")
         else:
             self.root.configure(cursor="")
 
 
+def resource_path(relative: str) -> Path:
+    """Pfad zu mitgelieferten Dateien, auch innerhalb der PyInstaller-.exe."""
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+    return base / relative
+
+
+ICON_FILE = resource_path("assets/AudioPfluecker.ico")
+
+
+def set_window_icon(root: tk.Tk) -> None:
+    if not ICON_FILE.exists():
+        return
+    try:
+        if IS_WINDOWS:
+            # default= gilt auch für alle weiteren Fenster der App
+            root.iconbitmap(default=str(ICON_FILE))
+        else:
+            root.iconphoto(True, tk.PhotoImage(file=str(ICON_FILE)))
+    except tk.TclError:
+        pass
+
+
 def main():
     if IS_WINDOWS:
-        try:  # scharfe Schrift auf hochauflösenden Bildschirmen
+        try:
             import ctypes
+            # Eigene App-Kennung, damit Windows in der Taskleiste unser Icon zeigt
+            # (statt sie unter "Python" einzusortieren).
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("MP3Pfluecker.App")
+            # scharfe Schrift auf hochauflösenden Bildschirmen
             ctypes.windll.shcore.SetProcessDpiAwareness(1)
         except Exception:
             pass
     root = tk.Tk()
+    set_window_icon(root)
     App(root)
     root.mainloop()
 

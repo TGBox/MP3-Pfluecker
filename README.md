@@ -8,8 +8,11 @@ Kleine Windows-App, mit der man Lieblingssongs von YouTube als MP3 speichert, um
    Beim allerersten Start richtet sich die App ein paar Minuten lang selbst ein (lädt ca. 150 MB Hilfsprogramme). Danach geht es schnell.
 2. Oben einen **Songnamen** eintippen (z. B. „Udo Jürgens Griechischer Wein“) und **Enter** drücken.
    Ein YouTube-Link funktioniert auch, dann wird sofort geladen.
-3. In der Liste den **richtigen Song anklicken** und auf **„Als MP3 speichern“** klicken (oder doppelklicken).
-4. Fertig. Mit **„Meine Musik öffnen“** sieht man alle Songs. Sie liegen unter `Musik\MP3-Pflücker`, mit Titel und Coverbild.
+3. In der Liste die **gewünschten Songs anklicken**. Es erscheint ein Häkchen, auch mehrere gehen; nochmal klicken entfernt es.
+   Dann auf **„Als MP3 speichern“** klicken. Mehrere Songs werden nacheinander geladen.
+4. Fertig. Mit **„Meine Musik“** sieht man alle Songs. Sie liegen unter `Musik\MP3-Pflücker`, mit Titel und Coverbild.
+5. **„Protokoll“** öffnet die Liste aller bisherigen Downloads (Datum, Titel, Kanal, Link, Datei) in Excel.
+   Songs, die schon geladen wurden, sind in den Suchtreffern grau mit „✔ schon geladen“ markiert.
 
 ## Einrichtung (für dich)
 
