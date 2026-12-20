@@ -1,10 +1,13 @@
 name: Release
 
-# Baut MP3-Pfluecker.exe auf Windows, sobald ein Tag wie v1.0.0 gepusht wird,
-# und hängt die .exe an das GitHub-Release.
+# Baut MP3-Pfluecker.exe auf Windows und hängt sie an das GitHub-Release.
+# Geht auf zwei Wegen: Tag lokal pushen (git push origin v1.0.0) oder auf
+# GitHub unter "Releases" ein neues Release mit neuem Tag veröffentlichen.
 on:
   push:
     tags: ["v*"]
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
