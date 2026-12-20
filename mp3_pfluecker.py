@@ -203,8 +203,13 @@ def load_playlist(url: str) -> tuple:
 def _entries(data: dict) -> list:
     results = []
     for e in data.get("entries") or []:
-        vid = e.get("id")
-        if not vid:
+        vid = e.get("id") or ""
+        # Die YouTube-Suche liefert auch Kanäle und Playlists (ohne Länge).
+        # Die kann man nicht als einzelnes Lied speichern, also weglassen.
+        # Ebenso laufende Livestreams.
+        if len(vid) != 11 or e.get("ie_key") == "YoutubeTab" or "/channel/" in (e.get("url") or ""):
+            continue
+        if e.get("live_status") == "is_live":
             continue
         results.append({
             "title": e.get("title") or "(ohne Titel)",
@@ -511,7 +516,7 @@ class App:
     def do_search(self, text):
         results = search(text)
         self.query = text
-        self.more_available = len(results) >= PAGE_SIZE
+        self.more_available = len(results) > 0
         self.events.put(("results", results))
         if results:
             self.set_status("Gewünschte Songs anklicken (Häkchen) und auf „Als MP3 speichern“ drücken.")
