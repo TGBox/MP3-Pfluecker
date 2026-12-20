@@ -28,6 +28,11 @@ import tkinter as tk
 from tkinter import ttk, simpledialog
 
 APP_NAME = "MP3-Pflücker"
+APP_VERSION = "1.0"
+
+# Kontakt für Fragen und Fehlermeldungen (erscheint in der Hilfe)
+CONTACT_NAME = "Dani"
+CONTACT_DETAILS = "per E-Mail an daniel.roesch91@gmail.com oder einfach auf dem Handy anrufen"
 IS_WINDOWS = sys.platform == "win32"
 
 # Hier landen die fertigen MP3s: Musik\MP3-Pflücker
@@ -347,6 +352,12 @@ class App:
         filemenu.add_separator()
         filemenu.add_command(label="Beenden", command=root.destroy)
         menubar.add_cascade(label="Datei", menu=filemenu)
+        helpmenu = tk.Menu(menubar, tearoff=False)
+        helpmenu.add_command(label="Bedienungsanleitung", accelerator="F1", command=self.show_help)
+        helpmenu.add_separator()
+        helpmenu.add_command(label=f"Über {APP_NAME}", command=self.show_about)
+        menubar.add_cascade(label="Hilfe", menu=helpmenu)
+        root.bind("<F1>", lambda e: self.show_help())
         root.config(menu=menubar)
         self.menu = filemenu
 
@@ -669,6 +680,87 @@ class App:
                 self.tree.set(iid, "check", "☐")
                 self.tree.item(iid, tags=("done",))
                 self.checked.discard(i)
+
+    # --- Hilfe ---------------------------------------------------------------
+
+    def _text_window(self, title, sections, size="720x640"):
+        """Ein einfaches Fenster mit gut lesbarem Text und Schließen-Knopf."""
+        win = tk.Toplevel(self.root)
+        win.title(title)
+        win.geometry(size)
+        win.transient(self.root)
+        btn = ttk.Button(win, text="Schließen", command=win.destroy)
+        btn.pack(side="bottom", pady=12)
+        frame = tk.Frame(win)
+        frame.pack(fill="both", expand=True, padx=16, pady=(16, 0))
+        text = tk.Text(frame, wrap="word", font=FONT, relief="flat", bg=win.cget("bg"),
+                       padx=8, pady=4, spacing1=2, spacing3=6, cursor="arrow")
+        sb = ttk.Scrollbar(frame, orient="vertical", command=text.yview)
+        text.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        text.pack(side="left", fill="both", expand=True)
+        text.tag_configure("h1", font=FONT_BIG, spacing3=10)
+        text.tag_configure("h2", font=(FONT[0], FONT[1] + 1, "bold"), spacing1=14)
+        text.tag_configure("contact", font=(FONT[0], FONT[1], "bold"), foreground="#1d4ed8")
+        for tag, content in sections:
+            text.insert("end", content + "\n", tag)
+        text.configure(state="disabled")
+        win.bind("<Escape>", lambda e: win.destroy())
+        btn.focus_set()
+
+    def show_help(self):
+        self._text_window(f"{APP_NAME} – Hilfe", [
+            ("h1", f"So funktioniert der {APP_NAME}"),
+            ("", "Mit dieser App speichern Sie Lieder von YouTube als MP3-Datei auf Ihrem "
+                 "Computer. Danach können Sie sie jederzeit anhören, auch ohne Internet."),
+            ("h2", "1. Lied suchen"),
+            ("", "Tippen Sie oben in das weiße Feld den Namen des Liedes, am besten mit dem "
+                 "Künstler, zum Beispiel „Udo Jürgens Griechischer Wein“. "
+                 "Drücken Sie dann die Enter-Taste oder klicken Sie auf „Suchen“."),
+            ("", "Sie können auch einen YouTube-Link in das Feld einfügen (Strg + V). "
+                 "Dann wird das Lied sofort gespeichert."),
+            ("h2", "2. Lieder auswählen"),
+            ("", "In der Liste erscheinen die Treffer. Klicken Sie auf jedes Lied, das Sie "
+                 "haben möchten. Es bekommt dann ein Häkchen ☑. Ein zweiter Klick entfernt "
+                 "das Häkchen wieder. Sie können beliebig viele Lieder anhaken."),
+            ("", "Nicht das Richtige dabei? Scrollen Sie in der Liste nach unten, dann "
+                 "werden weitere Treffer geladen."),
+            ("", "Grau dargestellte Lieder mit „✔ schon geladen“ haben Sie bereits."),
+            ("h2", "3. Speichern"),
+            ("", "Klicken Sie auf den großen Knopf „Als MP3 speichern“. Der Fortschrittsbalken "
+                 "Balken zeigt, wie weit es ist. Bei mehreren Liedern werden sie nacheinander "
+                 "geladen. Bitte warten Sie, bis „Fertig!“ erscheint."),
+            ("h2", "4. Lieder anhören"),
+            ("", "Klicken Sie auf „Meine Musik“. Es öffnet sich der Ordner mit allen "
+                 "gespeicherten Liedern. Ein Doppelklick auf ein Lied spielt es ab."),
+            ("h2", "Ganze Playlist speichern"),
+            ("", "Im Menü „Datei“ → „Playlist herunterladen …“ können Sie den Link einer "
+                 "YouTube-Playlist einfügen. Alle neuen Lieder daraus werden angehakt; dann "
+                 "einfach auf „Als MP3 speichern“ klicken."),
+            ("h2", "Was habe ich schon heruntergeladen?"),
+            ("", "Der Knopf „Protokoll“ öffnet eine Liste aller bisher gespeicherten Lieder "
+                 "mit Datum."),
+            ("h2", "Wenn etwas nicht klappt"),
+            ("", "• Prüfen Sie, ob der Computer mit dem Internet verbunden ist.\n"
+                 "• Wählen Sie einen anderen Treffer aus der Liste.\n"
+                 "• Schließen Sie die App und starten Sie sie neu. Sie holt sich dabei "
+                 "automatisch Updates."),
+            ("h2", "Fragen oder Fehler entdeckt?"),
+            ("", f"Wenn Sie Fragen haben oder Ihnen ein Fehler im Programm auffällt, "
+                 f"melden Sie sich bitte bei {CONTACT_NAME}:"),
+            ("contact", CONTACT_DETAILS),
+        ])
+
+    def show_about(self):
+        self._text_window(f"Über {APP_NAME}", [
+            ("h1", f"🎵 {APP_NAME}"),
+            ("", f"Version {APP_VERSION}"),
+            ("", "Speichert Lieblingslieder von YouTube als MP3 zum Offline-Hören. "
+                 "Bitte nur für den privaten Gebrauch."),
+            ("", "Verwendet die freien Programme yt-dlp, FFmpeg und Deno."),
+            ("h2", "Fragen oder Fehler entdeckt?"),
+            ("contact", CONTACT_DETAILS),
+        ], size="560x400")
 
     def open_log(self):
         if not LOG_FILE.exists():
