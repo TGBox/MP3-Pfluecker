@@ -5,7 +5,7 @@ a = Analysis(
     ['mp3_pfluecker.py'],
     pathex=[],
     binaries=[],
-    datas=[('assets\\AudioPfluecker.ico', 'assets')],
+    datas=[('assets/AudioPfluecker.ico', 'assets')],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},
