@@ -28,7 +28,7 @@ import tkinter as tk
 from tkinter import ttk, simpledialog
 
 APP_NAME = "MP3-Pflücker"
-APP_VERSION = "1.0"
+APP_VERSION = "1.0.0"
 
 # Kontakt für Fragen und Fehlermeldungen (erscheint in der Hilfe)
 CONTACT_NAME = "Dani"
