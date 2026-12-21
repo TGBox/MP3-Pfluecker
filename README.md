@@ -11,8 +11,12 @@ Kleine Windows-App, mit der man Lieblingssongs von YouTube als MP3 speichert, um
 3. In der Liste die **gewünschten Songs anklicken**. Es erscheint ein Häkchen, auch mehrere gehen; nochmal klicken entfernt es.
    Dann auf **„Als MP3 speichern“** klicken. Mehrere Songs werden nacheinander geladen.
 4. Fertig. Mit **„Meine Musik“** sieht man alle Songs. Sie liegen unter `Musik\MP3-Pflücker`, mit Titel und Coverbild.
-5. **„Protokoll“** öffnet die Liste aller bisherigen Downloads (Datum, Titel, Kanal, Link, Datei) in Excel.
+5. **„Protokoll“** oben in der Menüleiste öffnet die Liste aller bisherigen Downloads (Datum, Titel, Kanal,
+   Link, Datei) in Excel, oder in LibreOffice/OpenOffice, falls kein Excel installiert ist.
+   Die Datei liegt als `Download-Protokoll.xlsx` im Musikordner.
    Songs, die schon geladen wurden, sind in den Suchtreffern grau mit „✔ schon geladen“ markiert.
+6. **Ganze Playlist:** Menü *Datei → Playlist herunterladen …*, Link einfügen, dann „Als MP3 speichern“.
+7. **Hilfe:** Menü *Hilfe → Bedienungsanleitung* (oder F1).
 
 ## Einrichtung (für dich)
 
@@ -30,7 +34,9 @@ Die App ist nur eine einfache Oberfläche. Die Arbeit machen drei bewährte Open
 - **deno** braucht yt-dlp seit Ende 2025 für YouTube.
 
 Falls es mal nicht klappt: App schließen und neu starten (dann holt sie sich ggf. ein Update).
-Zum Zurücksetzen den Ordner `%LOCALAPPDATA%\MP3-Pfluecker` löschen.
+Zum Zurücksetzen den Ordner `%LOCALAPPDATA%\MP3-Pfluecker\bin` löschen. Daneben liegt `protokoll.json`,
+aus der die Excel-Datei erzeugt wird. Die bitte behalten, sonst ist das Protokoll leer.
+(Ein altes CSV-Protokoll aus Version 1.0 wird beim ersten Start automatisch übernommen.)
 
 ## Rechtlicher Hinweis
 

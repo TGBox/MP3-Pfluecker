@@ -1,13 +1,13 @@
 [project]
 name = "mp3-pfluecker"
-version = "1.0.0"
+version = "1.1.0"
 description = "Einfache Windows-App, die Lieblingssongs von YouTube als MP3 speichert"
 readme = "README.md"
 authors = [
     { name = "Daniel Rösch", email = "daniel.roesch91@gmail.com" }
 ]
 requires-python = ">=3.14"
-dependencies = []
+dependencies = ["openpyxl>=3.1"]
 
 [project.scripts]
 mp3-pfluecker = "mp3_pfluecker:main"
