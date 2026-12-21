@@ -29,7 +29,7 @@ from tkinter import font as tkfont
 from tkinter import simpledialog, ttk
 
 APP_NAME = "MP3-Pflücker"
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.1.1"
 
 # Kontakt für Fragen und Fehlermeldungen (erscheint in der Hilfe)
 CONTACT_NAME = "Dani"
@@ -299,8 +299,14 @@ def write_log_xlsx(rows: list) -> bool:
         if cell.value:
             cell.hyperlink = cell.value
             cell.style = "Hyperlink"
-    for col, width in zip("ABCDE", (18, 60, 28, 46, 60)):
+    for col, width in zip("ABCDE", (18, 55, 25, 46, 55)):
         ws.column_dimensions[col].width = width
+    # Lange Titel umbrechen statt abschneiden
+    wrap = Alignment(wrap_text=True, vertical="top")
+    top = Alignment(vertical="top")
+    for row in ws.iter_rows(min_row=2):
+        for cell in row:
+            cell.alignment = wrap if cell.column_letter in "BCE" else top
     ws.freeze_panes = "A2"
     ws.auto_filter.ref = ws.dimensions
     MUSIC_DIR.mkdir(parents=True, exist_ok=True)
@@ -318,6 +324,52 @@ def append_log(title: str, channel: str, url: str, filename: str) -> None:
                                       url, filename])))
     _save_log_data(rows)
     write_log_xlsx(rows)
+
+
+def repair_log() -> int:
+    """Repariert Einträge mit kaputten Zeichen (�) aus Versionen vor 1.1.1.
+
+    Die MP3-Dateien selbst haben die richtigen Namen. Darum suchen wir zu
+    jedem kaputten Eintrag die passende Datei im Musikordner und übernehmen
+    Dateiname und Titel von dort. Gibt die Zahl der reparierten Einträge zurück.
+    """
+    bad = "\ufffd"
+    rows = read_log()
+    if not any(bad in (r.get("Titel", "") + r.get("Datei", "")) for r in rows):
+        return 0
+    try:
+        files = [p.name for p in MUSIC_DIR.iterdir() if p.suffix.lower() == ".mp3"]
+    except OSError:
+        return 0
+
+    def pattern(text):  # jedes � steht für genau ein unbekanntes Zeichen
+        return re.compile("(.)".join(re.escape(part) for part in text.split(bad)), re.S)
+
+    fixed = 0
+    for row in rows:
+        name, title = row.get("Datei", ""), row.get("Titel", "")
+        if bad not in name + title:
+            continue
+        found = []
+        if bad in name:
+            found = [(f, m) for f in files if (m := pattern(name).fullmatch(f))]
+            if len(found) != 1:
+                continue
+            row["Datei"] = found[0][0]
+        if bad in title:
+            stem = Path(row["Datei"]).stem
+            if pattern(title).fullmatch(stem):
+                row["Titel"] = stem
+            elif found and title.count(bad) == name.count(bad):
+                # Titel weicht vom Dateinamen ab (z. B. „|“): Zeichen der Reihe nach einsetzen
+                chars = iter(found[0][1].groups())
+                row["Titel"] = "".join(next(chars) if c == bad else c for c in title)
+        if row["Datei"] != name or row["Titel"] != title:
+            fixed += 1
+    if fixed:
+        _save_log_data(rows)
+        write_log_xlsx(rows)
+    return fixed
 
 
 def find_spreadsheet_program():
@@ -366,7 +418,11 @@ def download_mp3(url: str, report_progress, report_status) -> dict:
         "--progress-template", "postprocess:@@PP@@%(progress.postprocessor)s",
         "-P", str(MUSIC_DIR),
         "-o", "%(title)s.%(ext)s",
-        "--print", "after_move:@@INFO@@%(title)s@@%(channel,uploader|)s@@%(filepath)s",
+        # Windows gibt Programmausgaben nicht in UTF-8 aus, wodurch z. B. „–“ oder
+        # „ü“ kaputtgingen. Darum: UTF-8 erzwingen und die Infos zusätzlich als
+        # JSON ausgeben (%(...)j), das nur ASCII-Zeichen enthält.
+        "--encoding", "utf-8",
+        "--print", "after_move:@@INFO@@[%(title|null)j, %(channel,uploader|null)j, %(filepath|null)j]",
     ]
     proc = subprocess.Popen(args, **popen_kwargs())
     last_lines = []
@@ -387,10 +443,12 @@ def download_mp3(url: str, report_progress, report_status) -> dict:
                 report_status("Wandle in MP3 um …")
                 report_progress(100)
         elif line.startswith("@@INFO@@"):
-            parts = line.split("@@")
-            if len(parts) >= 5:
-                info = {"title": parts[2], "channel": parts[3],
-                        "file": Path("@@".join(parts[4:])).name}
+            try:
+                title, channel, filepath = json.loads(line[len("@@INFO@@"):])
+                info = {"title": title or "", "channel": channel or "",
+                        "file": Path(filepath).name if filepath else ""}
+            except (ValueError, TypeError):
+                pass
     proc.wait()
     if proc.returncode != 0:
         raise RuntimeError("\n".join(last_lines))
@@ -573,6 +631,10 @@ class App:
     # --- Abläufe -----------------------------------------------------------
 
     def startup(self):
+        try:
+            repair_log()
+        except Exception:
+            pass  # Reparatur ist nur ein Extra, darf den Start nie verhindern
         if missing_tools():
             if not IS_WINDOWS:
                 raise RuntimeError("Fehlende Programme: " + ", ".join(missing_tools()))
