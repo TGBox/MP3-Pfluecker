@@ -25,10 +25,11 @@ import zipfile
 from pathlib import Path
 
 import tkinter as tk
-from tkinter import ttk, simpledialog
+from tkinter import font as tkfont
+from tkinter import simpledialog, ttk
 
 APP_NAME = "MP3-Pflücker"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 
 # Kontakt für Fragen und Fehlermeldungen (erscheint in der Hilfe)
 CONTACT_NAME = "Dani"
@@ -37,13 +38,18 @@ IS_WINDOWS = sys.platform == "win32"
 
 # Hier landen die fertigen MP3s: Musik\MP3-Pflücker
 MUSIC_DIR = Path.home() / "Music" / APP_NAME
-LOG_FILE = MUSIC_DIR / "Download-Protokoll.csv"
+LOG_FILE = MUSIC_DIR / "Download-Protokoll.xlsx"
+OLD_CSV_LOG = MUSIC_DIR / "Download-Protokoll.csv"  # Format bis Version 1.0
 
 # Hier liegen die Hilfsprogramme (nur Windows; sonst werden sie im PATH gesucht)
 if IS_WINDOWS:
     TOOLS_DIR = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "MP3-Pfluecker" / "bin"
 else:
     TOOLS_DIR = Path.home() / ".local" / "share" / "mp3-pfluecker" / "bin"
+
+# Die eigentlichen Protokolldaten. Die Excel-Datei wird daraus jedes Mal neu erzeugt.
+# So geht nichts verloren, falls sie gerade in Excel geöffnet (und gesperrt) ist.
+LOG_DATA = TOOLS_DIR.parent / "protokoll.json"
 
 EXE = ".exe" if IS_WINDOWS else ""
 TOOL_DOWNLOADS = {
@@ -235,28 +241,110 @@ def video_id(url: str) -> str:
     return m.group(1) if m else url
 
 
-def read_log() -> list:
-    """Alle bisherigen Downloads aus dem Protokoll (Liste von Dicts)."""
+def _load_log_data() -> list:
     try:
-        with open(LOG_FILE, newline="", encoding="utf-8-sig") as f:
-            return list(csv.DictReader(f, delimiter=";"))
+        return json.loads(LOG_DATA.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        pass
+    # Erster Start nach dem Update: altes CSV-Protokoll (bis Version 1.0) übernehmen
+    try:
+        with open(OLD_CSV_LOG, newline="", encoding="utf-8-sig", errors="replace") as f:
+            rows = [{k: row.get(k) or "" for k in LOG_FIELDS}
+                    for row in csv.DictReader(f, delimiter=";")]
     except OSError:
         return []
+    _save_log_data(rows)
+    try:  # nicht löschen, nur beiseitelegen
+        OLD_CSV_LOG.rename(OLD_CSV_LOG.with_name("Download-Protokoll (alt).csv"))
+    except OSError:
+        pass
+    write_log_xlsx(rows)
+    return rows
+
+
+def _save_log_data(rows: list) -> None:
+    LOG_DATA.parent.mkdir(parents=True, exist_ok=True)
+    tmp = LOG_DATA.with_suffix(".tmp")
+    tmp.write_text(json.dumps(rows, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp.replace(LOG_DATA)
+
+
+def read_log() -> list:
+    """Alle bisherigen Downloads (Liste von Dicts mit den Schlüsseln aus LOG_FIELDS)."""
+    return _load_log_data()
 
 
 def downloaded_ids() -> set:
     return {video_id(row.get("Link", "")) for row in read_log()}
 
 
-def append_log(title: str, channel: str, url: str, filename: str) -> None:
-    """Hängt einen Download an das Protokoll an (CSV, öffnet sich direkt in Excel)."""
+def write_log_xlsx(rows: list) -> bool:
+    """Schreibt das Protokoll als Excel-Datei. False, wenn sie gerade gesperrt ist."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Downloads"
+    ws.append(LOG_FIELDS)
+    for row in rows:
+        ws.append([row.get(k, "") for k in LOG_FIELDS])
+        for cell in ws[ws.max_row]:
+            cell.data_type = "s"  # Titel wie "=Lied" nicht als Formel deuten
+    for cell in ws[1]:
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor="2F5597")
+        cell.alignment = Alignment(vertical="center")
+    for cell in ws["D"][1:]:  # Links anklickbar machen
+        if cell.value:
+            cell.hyperlink = cell.value
+            cell.style = "Hyperlink"
+    for col, width in zip("ABCDE", (18, 60, 28, 46, 60)):
+        ws.column_dimensions[col].width = width
+    ws.freeze_panes = "A2"
+    ws.auto_filter.ref = ws.dimensions
     MUSIC_DIR.mkdir(parents=True, exist_ok=True)
-    new_file = not LOG_FILE.exists()
-    with open(LOG_FILE, "a", newline="", encoding="utf-8-sig" if new_file else "utf-8") as f:
-        w = csv.writer(f, delimiter=";")
-        if new_file:
-            w.writerow(LOG_FIELDS)
-        w.writerow([time.strftime("%d.%m.%Y %H:%M"), title, channel, url, filename])
+    try:
+        wb.save(LOG_FILE)
+        return True
+    except PermissionError:
+        return False  # Datei ist gerade in Excel geöffnet; beim nächsten Mal klappt es
+
+
+def append_log(title: str, channel: str, url: str, filename: str) -> None:
+    """Merkt sich einen Download und aktualisiert die Excel-Datei."""
+    rows = read_log()
+    rows.append(dict(zip(LOG_FIELDS, [time.strftime("%d.%m.%Y %H:%M"), title, channel,
+                                      url, filename])))
+    _save_log_data(rows)
+    write_log_xlsx(rows)
+
+
+def find_spreadsheet_program():
+    """Excel bevorzugt, sonst LibreOffice oder OpenOffice. None = Windows entscheidet."""
+    if not IS_WINDOWS:
+        return shutil.which("libreoffice") or shutil.which("soffice")
+    import winreg
+    for exe in ("excel.exe", "scalc.exe", "soffice.exe"):
+        for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+            try:
+                with winreg.OpenKey(hive, "SOFTWARE\\Microsoft\\Windows\\CurrentVersion"
+                                          "\\App Paths\\" + exe) as key:
+                    path = winreg.QueryValue(key, None).strip('"')
+                if path and Path(path).exists():
+                    return path
+            except OSError:
+                pass
+    bases = [Path(os.environ[v]) for v in ("ProgramFiles", "ProgramFiles(x86)")
+             if os.environ.get(v)]
+    candidates = [b / "Microsoft Office" / "root" / f"Office{v}" / "EXCEL.EXE"
+                  for b in bases for v in ("16", "15")]
+    candidates += [b / name / "program" / "scalc.exe"
+                   for b in bases for name in ("LibreOffice", "OpenOffice 4")]
+    for c in candidates:
+        if c.exists():
+            return str(c)
+    return None
 
 
 def download_mp3(url: str, report_progress, report_status) -> dict:
@@ -351,12 +439,12 @@ class App:
         menubar = tk.Menu(root)
         filemenu = tk.Menu(menubar, tearoff=False)
         filemenu.add_command(label="Playlist herunterladen …", command=self.on_playlist)
-        filemenu.add_separator()
-        filemenu.add_command(label="Download-Protokoll öffnen", command=self.open_log)
         filemenu.add_command(label="Musikordner öffnen", command=self.open_folder)
         filemenu.add_separator()
         filemenu.add_command(label="Beenden", command=root.destroy)
         menubar.add_cascade(label="Datei", menu=filemenu)
+        # Ein Klick genügt: öffnet die Liste aller Downloads in Excel
+        menubar.add_command(label="Protokoll", command=self.open_log)
         helpmenu = tk.Menu(menubar, tearoff=False)
         helpmenu.add_command(label="Bedienungsanleitung", accelerator="F1", command=self.show_help)
         helpmenu.add_separator()
@@ -410,7 +498,6 @@ class App:
                                  command=self.on_download)
         self.dl_btn.pack(side="left")
         ttk.Button(btns, text="📂 Meine Musik", command=self.open_folder).pack(side="right")
-        ttk.Button(btns, text="📝 Protokoll", command=self.open_log).pack(side="right", padx=(0, 10))
 
         self.progress = ttk.Progressbar(root, mode="determinate", maximum=100)
         self.progress.pack(fill="x", pady=(6, 4), **pad)
@@ -688,95 +775,132 @@ class App:
 
     # --- Hilfe ---------------------------------------------------------------
 
-    def _text_window(self, title, sections, size="720x640"):
-        """Ein einfaches Fenster mit gut lesbarem Text und Schließen-Knopf."""
+    def _text_window(self, title, heading, columns, col_width=500):
+        """Fenster mit gut lesbarem Text in Spalten, das ohne Scrollen auskommt.
+
+        Die Fenstergröße richtet sich nach dem Text. Passt er nicht auf den
+        Bildschirm, wird die Schrift Schritt für Schritt etwas kleiner.
+        """
         win = tk.Toplevel(self.root)
         win.title(title)
-        win.geometry(size)
         win.transient(self.root)
+        win.withdraw()
+        f_body = tkfont.Font(family=FONT[0], size=FONT[1])
+        f_h1 = tkfont.Font(family=FONT[0], size=FONT_BIG[1], weight="bold")
+        f_h2 = tkfont.Font(family=FONT[0], size=FONT[1] + 1, weight="bold")
+        f_contact = tkfont.Font(family=FONT[0], size=FONT[1], weight="bold")
+
+        tk.Label(win, text=heading, font=f_h1, anchor="w").pack(fill="x", padx=24, pady=(18, 4))
         btn = ttk.Button(win, text="Schließen", command=win.destroy)
-        btn.pack(side="bottom", pady=12)
-        frame = tk.Frame(win)
-        frame.pack(fill="both", expand=True, padx=16, pady=(16, 0))
-        text = tk.Text(frame, wrap="word", font=FONT, relief="flat", bg=win.cget("bg"),
-                       padx=8, pady=4, spacing1=2, spacing3=6, cursor="arrow")
-        sb = ttk.Scrollbar(frame, orient="vertical", command=text.yview)
-        text.configure(yscrollcommand=sb.set)
-        sb.pack(side="right", fill="y")
-        text.pack(side="left", fill="both", expand=True)
-        text.tag_configure("h1", font=FONT_BIG, spacing3=10)
-        text.tag_configure("h2", font=(FONT[0], FONT[1] + 1, "bold"), spacing1=14)
-        text.tag_configure("contact", font=(FONT[0], FONT[1], "bold"), foreground="#1d4ed8")
-        for tag, content in sections:
-            text.insert("end", content + "\n", tag)
-        text.configure(state="disabled")
+        btn.pack(side="bottom", pady=(4, 14))
+        body = tk.Frame(win)
+        body.pack(fill="both", expand=True, padx=16)
+        texts = []
+        for sections in columns:
+            text = tk.Text(body, wrap="word", font=f_body, relief="flat", bg=win.cget("bg"),
+                           padx=8, pady=0, spacing1=2, spacing3=5, cursor="arrow",
+                           width=1, height=1, highlightthickness=0, borderwidth=0)
+            text.pack(side="left", fill="both", expand=True, padx=(0, 8))
+            text.tag_configure("h2", font=f_h2, spacing1=12)
+            text.tag_configure("contact", font=f_contact, foreground="#1d4ed8")
+            for tag, content in sections:
+                text.insert("end", content + "\n", tag)
+            text.delete("end-1c")  # letzte Leerzeile weg
+            text.configure(state="disabled")
+            texts.append(text)
+
+        width = len(columns) * col_width + 40
+        max_h = win.winfo_screenheight() - 90  # Platz für Taskleiste und Titelzeile
+        win.geometry(f"{width}x{max_h}+-10000+-10000")  # unsichtbar ausmessen
+        win.deiconify()
+        while True:
+            win.update_idletasks()
+            win.update()
+            text_h = max(int(t.tk.call(t._w, "count", "-update", "-ypixels", "1.0", "end"))
+                         for t in texts)
+            chrome = win.winfo_height() - texts[0].winfo_height()
+            needed = text_h + chrome + 8
+            if needed <= max_h or f_body.cget("size") <= 10:
+                break
+            for f in (f_body, f_h2, f_contact, f_h1):
+                f.configure(size=f.cget("size") - 1)
+        height = min(needed, max_h)
+        x = max(0, (win.winfo_screenwidth() - width) // 2)
+        y = max(0, (win.winfo_screenheight() - height) // 2 - 20)
+        win.geometry(f"{width}x{height}+{x}+{y}")
         win.bind("<Escape>", lambda e: win.destroy())
         btn.focus_set()
 
     def show_help(self):
-        self._text_window(f"{APP_NAME} – Hilfe", [
-            ("h1", f"So funktioniert der {APP_NAME}"),
-            ("", "Mit dieser App speichern Sie Lieder von YouTube als MP3-Datei auf Ihrem "
-                 "Computer. Danach können Sie sie jederzeit anhören, auch ohne Internet."),
+        left = [
+            ("", "Mit dieser App speichern Sie Lieder von YouTube als MP3 auf Ihrem "
+                 "Computer und können sie danach jederzeit anhören, auch ohne Internet."),
             ("h2", "1. Lied suchen"),
-            ("", "Tippen Sie oben in das weiße Feld den Namen des Liedes, am besten mit dem "
-                 "Künstler, zum Beispiel „Udo Jürgens Griechischer Wein“. "
-                 "Drücken Sie dann die Enter-Taste oder klicken Sie auf „Suchen“."),
-            ("", "Sie können auch einen YouTube-Link in das Feld einfügen (Strg + V). "
-                 "Dann wird das Lied sofort gespeichert."),
+            ("", "Namen des Liedes oben in das weiße Feld tippen, am besten mit Künstler, "
+                 "z. B. „Udo Jürgens Griechischer Wein“. Dann Enter drücken. "
+                 "Ein eingefügter YouTube-Link (Strg + V) wird sofort gespeichert."),
             ("h2", "2. Lieder auswählen"),
-            ("", "In der Liste erscheinen die Treffer. Klicken Sie auf jedes Lied, das Sie "
-                 "haben möchten. Es bekommt dann ein Häkchen ☑. Ein zweiter Klick entfernt "
-                 "das Häkchen wieder. Sie können beliebig viele Lieder anhaken."),
-            ("", "Nicht das Richtige dabei? Scrollen Sie in der Liste nach unten, dann "
-                 "werden weitere Treffer geladen."),
-            ("", "Grau dargestellte Lieder mit „✔ schon geladen“ haben Sie bereits."),
+            ("", "Auf jedes gewünschte Lied klicken: Es bekommt ein Häkchen ☑. "
+                 "Ein zweiter Klick entfernt es wieder. Nach unten scrollen zeigt weitere "
+                 "Treffer. Graue Lieder („✔ schon geladen“) haben Sie bereits."),
             ("h2", "3. Speichern"),
-            ("", "Klicken Sie auf den großen Knopf „Als MP3 speichern“. Der Fortschrittsbalken "
-                 "Balken zeigt, wie weit es ist. Bei mehreren Liedern werden sie nacheinander "
-                 "geladen. Bitte warten Sie, bis „Fertig!“ erscheint."),
-            ("h2", "4. Lieder anhören"),
-            ("", "Klicken Sie auf „Meine Musik“. Es öffnet sich der Ordner mit allen "
-                 "gespeicherten Liedern. Ein Doppelklick auf ein Lied spielt es ab."),
+            ("", "Auf „Als MP3 speichern“ klicken. Der Balken zeigt den Fortschritt. "
+                 "Bitte warten, bis „Fertig!“ erscheint."),
+            ("h2", "4. Anhören"),
+            ("", "„Meine Musik“ öffnet den Ordner mit allen Liedern. "
+                 "Doppelklick auf ein Lied spielt es ab."),
+        ]
+        right = [
             ("h2", "Ganze Playlist speichern"),
-            ("", "Im Menü „Datei“ → „Playlist herunterladen …“ können Sie den Link einer "
-                 "YouTube-Playlist einfügen. Alle neuen Lieder daraus werden angehakt; dann "
-                 "einfach auf „Als MP3 speichern“ klicken."),
-            ("h2", "Was habe ich schon heruntergeladen?"),
-            ("", "Der Knopf „Protokoll“ öffnet eine Liste aller bisher gespeicherten Lieder "
-                 "mit Datum."),
+            ("", "Menü „Datei“ → „Playlist herunterladen …“, Link einfügen, dann "
+                 "„Als MP3 speichern“ klicken."),
+            ("h2", "Was habe ich schon?"),
+            ("", "„Protokoll“ oben im Menü öffnet die Liste aller gespeicherten Lieder "
+                 "in Excel."),
             ("h2", "Wenn etwas nicht klappt"),
-            ("", "• Prüfen Sie, ob der Computer mit dem Internet verbunden ist.\n"
-                 "• Wählen Sie einen anderen Treffer aus der Liste.\n"
-                 "• Schließen Sie die App und starten Sie sie neu. Sie holt sich dabei "
-                 "automatisch Updates."),
+            ("", "• Ist der Computer mit dem Internet verbunden?\n"
+                 "• Einen anderen Treffer aus der Liste wählen.\n"
+                 "• App schließen und neu starten. Sie holt sich dabei Updates."),
             ("h2", "Fragen oder Fehler entdeckt?"),
             ("", f"Wenn Sie Fragen haben oder Ihnen ein Fehler im Programm auffällt, "
                  f"melden Sie sich bitte bei {CONTACT_NAME}:"),
             ("contact", CONTACT_DETAILS),
-        ])
+        ]
+        self._text_window(f"{APP_NAME} – Hilfe", f"So funktioniert der {APP_NAME}",
+                          [left, right])
 
     def show_about(self):
-        self._text_window(f"Über {APP_NAME}", [
-            ("h1", f"🎵 {APP_NAME}"),
+        self._text_window(f"Über {APP_NAME}", f"🎵 {APP_NAME}", [[
             ("", f"Version {APP_VERSION}"),
             ("", "Speichert Lieblingslieder von YouTube als MP3 zum Offline-Hören. "
                  "Bitte nur für den privaten Gebrauch."),
             ("", "Verwendet die freien Programme yt-dlp, FFmpeg und Deno."),
             ("h2", "Fragen oder Fehler entdeckt?"),
             ("contact", CONTACT_DETAILS),
-        ], size="560x400")
+        ]], col_width=520)
 
     def open_log(self):
-        if not LOG_FILE.exists():
+        rows = read_log()
+        if not rows:
             self.status.configure(text="Es wurde noch nichts heruntergeladen.", fg="black")
             return
-        if IS_WINDOWS:
-            os.startfile(LOG_FILE)  # noqa: S606
-        elif sys.platform == "darwin":
-            subprocess.Popen(["open", str(LOG_FILE)])
-        else:
-            subprocess.Popen(["xdg-open", str(LOG_FILE)])
+        # Excel-Datei auf den neuesten Stand bringen. Klappt das nicht, ist sie
+        # schon offen; dann holt Excel sie beim Öffnen einfach nach vorne.
+        write_log_xlsx(rows)
+        program = find_spreadsheet_program()
+        try:
+            if program:
+                subprocess.Popen([program, str(LOG_FILE)])
+            elif IS_WINDOWS:
+                os.startfile(LOG_FILE)  # noqa: S606
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", str(LOG_FILE)])
+            else:
+                subprocess.Popen(["xdg-open", str(LOG_FILE)])
+        except OSError:
+            self.status.configure(
+                text="Es ist kein Programm für Tabellen (Excel oder LibreOffice) installiert. "
+                     f"Das Protokoll liegt hier: {LOG_FILE}", fg="#b42318")
 
     def open_folder(self):
         MUSIC_DIR.mkdir(parents=True, exist_ok=True)

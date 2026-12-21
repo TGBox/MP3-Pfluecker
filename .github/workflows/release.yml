@@ -23,8 +23,8 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: PyInstaller installieren
-        run: python -m pip install --upgrade pip pyinstaller
+      - name: PyInstaller und openpyxl installieren
+        run: python -m pip install --upgrade pip pyinstaller openpyxl
 
       - name: EXE bauen
         run: >
