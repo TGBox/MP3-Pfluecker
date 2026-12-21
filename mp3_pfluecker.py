@@ -190,6 +190,26 @@ def _flat_list(target: str, timeout: int = 60) -> dict:
     return json.loads(out[out.index("{"):])
 
 
+# Aufräumen der YouTube-Titel für Dateiname, MP3-Titel und Protokoll:
+# „Santana - Maria Maria (Official Video) | Legendary Session“ → „Santana - Maria Maria“.
+# yt-dlp wendet die Regeln der Reihe nach an (--replace-in-metadata).
+_TITLE_NOISE = (r"official|offiziell\w*|music\s*video|musikvideo|lyrics?|lyric\s*video|"
+                r"audio|video\s*oficial|videoclip|clip\s*officiel|visuali[sz]er|hd|hq|4k|"
+                r"1080p|720p|remaster(?:ed)?|full\s*album|mv|m/v")
+TITLE_CLEANUP = [
+    # Klammern mit typischen Zusätzen: (Official Video), [HD], (Lyrics), [4K Remaster] …
+    (r"(?i)(?<=\S)\s*[\(\[\{【][^\(\)\[\]\{\}【】]*?\b(?:" + _TITLE_NOISE
+     + r")\b[^\(\)\[\]\{\}【】]*[\)\]\}】]", ""),
+    # Alles nach " | ", " // " usw. (Kanal-Werbung, „Legendary Session“ …)
+    (r"(?<=\S)\s+(?:\||｜|//|‖)\s.*$", ""),
+    # Ungeklammertes „Official (Music) Video“ am Ende
+    (r"(?i)(?<=[\w\)\]!?.])\s*[-–—:]?\s*\bofficial\s+(?:music\s+|lyric\s+)?video\b.*$", ""),
+    (r"(?i)(?<=\S)\s+(?:HD|HQ|4K)$", ""),
+    # Doppelte Leerzeichen und übrig gebliebene Trennzeichen am Ende
+    (r"\s{2,}", " "),
+    (r"(?<=\S)[\s\-–—:|]+$", ""),
+]
+
 PAGE_SIZE = 8       # so viele Treffer pro "Seite"
 MAX_RESULTS = 120   # irgendwann ist Schluss mit Nachladen
 
@@ -422,6 +442,9 @@ def download_mp3(url: str, report_progress, report_status) -> dict:
         # „ü“ kaputtgingen. Darum: UTF-8 erzwingen und die Infos zusätzlich als
         # JSON ausgeben (%(...)j), das nur ASCII-Zeichen enthält.
         "--encoding", "utf-8",
+        *[arg for rx, rep in TITLE_CLEANUP
+          for arg in ("--replace-in-metadata", "title", rx, rep)],
+        "--trim-filenames", "150",
         "--print", "after_move:@@INFO@@[%(title|null)j, %(channel,uploader|null)j, %(filepath|null)j]",
     ]
     proc = subprocess.Popen(args, **popen_kwargs())
